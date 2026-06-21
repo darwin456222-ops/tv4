@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Pet Ninja: Hardcore Kılıç Arenası</title>
+    <style>
+        * { box-sizing: border-box; user-select: none; -webkit-user-select: none; margin: 0; padding: 0; }
+        body { background-color: #0c0a09; font-family: 'Courier New', monospace; overflow: hidden; display: flex; align-items: center; justify-content: center; height: 100vh; width: 100vw; color: #fff; }
+        #gameContainer { position: relative; width: 100%; height: 100%; display: flex; justify-content: center; align-items: center; }
+        canvas { background: #1c1917; display: block; border: 2px solid #eab308; box-shadow: 0 0 30px rgba(234, 179, 8, 0.15); }
+        #hud { position: absolute; top: 15px; left: 15px; right: 15px; display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: bold; background: rgba(28, 25, 23, 0.9); padding: 10px 16px; border: 1px solid #eab308; z-index: 1000; }
+        #scoreBadge { color: #22c55e; font-size: 16px; }
+        #comboBadge { color: #eab308; font-size: 16px; }
+        #levelBadge { color: #a855f7; }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <canvas id="gameCanvas" width="800" height="400"></canvas>
+    <div id="hud">
+        <div>SEVİYE: <span id="levelBadge">1</span> / 150</div>
+        <div>SKOR: <span id="scoreBadge">0</span></div>
+        <div>HATA: <span id="comboBadge">0 / 3</span></div>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+function resizeGame() {
+    const containerWidth = window.innerWidth;
+    const containerHeight = window.innerHeight;
+    const gameRatio = 800 / 400;
+    if (containerWidth / containerHeight > gameRatio) {
+        canvas.style.width = (containerHeight * gameRatio) + "px";
+        canvas.style.height = containerHeight + "px";
+    } else {
+        canvas.style.width = containerWidth + "px";
+        canvas.style.height = (containerWidth / gameRatio) + "px";
+    }
+}
+window.addEventListener("resize", resizeGame);
+resizeGame();
+
+// TARAYICI SES MOTORU
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playTone(freq, duration, type = 'sine') {
+    try {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(); osc.stop(audioCtx.currentTime + duration);
+    } catch(e) {}
+}
+
+let score = 0;
+let misses = 0;
+let currentLevel = 1;
+let fruits = [];
+let particles = [];
+let swordSlash = null; // Kılıç izini tutar
+
+// Kumanda Tuş Eşleşmeleri
+// Sol: 37 (Sarı), Yukarı: 38 (Yeşil), Sağ: 39 (Turuncu), Aşağı: 40 (Pembe), OK/Enter: 13
+let currentDirection = "UP"; // Varsayılan kılıç yönü
+
+window.addEventListener("keydown", (e) => {
+    if ([37, 38, 39, 40, 13].includes(e.keyCode)) e.preventDefault();
+
+    // Yön seçimi (Kılıcı hazırlama)
+    if (e.keyCode === 37) { currentDirection = "LEFT"; playTone(200, 0.05); }
+    if (e.keyCode === 39) { currentDirection = "RIGHT"; playTone(240, 0.05); }
+    if (e.keyCode === 38) { currentDirection = "UP"; playTone(280, 0.05); }
+    if (e.keyCode === 40) { currentDirection = "DOWN"; playTone(320, 0.05); }
+
+    // ORTA TUŞ (OK / Enter) -> KILIÇ SAVURMA AKSİYONU!
+    if (e.keyCode === 13) {
+        let startX, startY, endX, endY;
+        
+        // Yöne göre ekranın ortasında bir kılıç çizgisi oluştur
+        if (currentDirection === "LEFT")  { startX = 100; startY = 200; endX = 700; endY = 200; }
+        if (currentDirection === "RIGHT") { startX = 700; startY = 200; endX = 100; endY = 200; }
+        if (currentDirection === "UP")    { startX = 400; startY = 380; endX = 400; endY = 20; }
+        if (currentDirection === "DOWN")  { startX = 400; startY = 20;  endX = 400; endY = 380; }
+
+        swordSlash = { startX, startY, endX, endY, timer: 10 };
+        playTone(500, 0.15, 'sawtooth'); // Kılıç savurma sesi
+
+        // Meyveleri kesme kontrolü
+        fruits.forEach((f) => {
+            if (!f.sliced) {
+                let hit = false;
+                // Kılıç izinin meyveye yakınlığını kontrol et
+                if (currentDirection === "LEFT" || currentDirection === "RIGHT") {
+                    if (Math.abs(f.y - 200) < 60) hit = true;
+                } else {
+                    if (Math.abs(f.x - 400) < 60) hit = true;
+                }
+
+                if (hit) {
+                    f.sliced = true;
+                    if (f.type === "bomb") { // BOMBA KESİLDİ!
+                        playTone(100, 0.4, 'square');
+                        misses += 1;
+                        f.color = "#ef4444";
+                        createParticles(f.x, f.y, "#ef4444", 20);
+                        if (misses >= 3) resetGame();
+                    } else { // MEYVE KESİLDİ!
+                        score += 10;
+                        playTone(f.pitch, 0.2, 'sine'); // Piyano melodisi
+                        createParticles(f.x, f.y, f.color, 12);
+                        
+                        // İkiye bölünen meyve parçaları oluştur
+                        f.part1X = f.x; f.part1Y = f.y;
+                        f.part2X = f.x; f.part2Y = f.y;
+                    }
+                }
+            }
+        });
+        updateHUD();
+    }
+});
+
+function spawnFruit() {
+    let isBomb = Math.random() < 0.15 + (currentLevel * 0.002); // Seviye arttıkça bomba ihtimali artar
+    let colors = ["#f43f5e", "#eab308", "#10b981", "#38bdf8", "#a855f7"];
+    let pitches = [261.63, 293.66, 329.63, 349.23, 392.00]; // Do Re Mi Fa Sol
+    let randIndex = Math.floor(Math.random() * colors.length);
+
+    fruits.push({
+        x: 150 + Math.random() * 500,
+        y: 420,
+        vx: (Math.random() - 0.5) * 5,
+        vy: -11 - Math.random() * 4,
+        type: isBomb ? "bomb" : "fruit",
+        color: isBomb ? "#1e1b4b" : colors[randIndex], // Bomba koyu lacivert/siyahımsı
+        pitch: pitches[randIndex],
+        sliced: false,
+        part1X: 0, part1Y: 0, part2X: 0, part2Y: 0
+    });
+}
+
+function createParticles(x, color, num = 10) {
+    for (let i = 0; i < num; i++) {
+        particles.push({
+            x: x, y: 200,
+            vx: (Math.random() - 0.5) * 6,
+            vy: (Math.random() - 0.5) * 6,
+            size: Math.random() * 4 + 2,
+            alpha: 1,
+            color: color
+        });
+    }
+}
+
+function updateHUD() {
+    document.getElementById("scoreBadge").innerText = score;
+    document.getElementById("comboBadge").innerText = misses + " / 3";
+    document.getElementById("levelBadge").innerText = currentLevel;
+}
+
+function resetGame() {
+    alert("KAYBETTİNİZ! Skonuz: " + score + ". Seviye 1'den tekrar başlanıyor.");
+    score = 0; misses = 0; currentLevel = 1; fruits = []; particles = [];
+    updateHUD();
+}
+
+function update() {
+    // Rastgele meyve fırlatma hızı seviyeye göre artar
+    if (Math.random() < 0.02 + (currentLevel * 0.001) && fruits.length < 5) {
+        spawnFruit();
+    }
+
+    // Meyve pozisyonlarını güncelle
+    fruits.forEach((f, index) => {
+        f.x += f.vx;
+        f.y += f.vy;
+        f.vy += 0.25; // Yerçekimi aşağı çeker
+
+        if (f.sliced && f.type === "fruit") {
+            f.part1X -= 2; f.part1Y += 2; // Sol parça düşer
+            f.part2X += 2; f.part2Y += 2; // Sağ parça düşer
+        }
+
+        // Ekrandan düşen ve kesilmeyen meyveler hata sayılır
+        if (f.y > 450) {
+            if (!f.sliced && f.type === "fruit") {
+                misses++;
+                playTone(120, 0.1, 'triangle');
+                if (misses >= 3) resetGame();
+                updateHUD();
+            }
+            fruits.splice(index, 1);
+        }
+    });
+
+    // Partikülleri uçur
+    for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i]; p.x += p.vx; p.y += p.vy; p.alpha -= 0.03;
+        if (p.alpha <= 0) particles.splice(i, 1);
+    }
+
+    // Kılıç izi zamanlayıcısı
+    if (swordSlash) {
+        swordSlash.timer--;
+        if (swordSlash.timer <= 0) swordSlash = null;
+    }
+
+    // 150 Seviye İlerleme Mantığı (Her 100 puanda bir seviye atlar)
+    let targetLevel = Math.floor(score / 100) + 1;
+    if (targetLevel > currentLevel && targetLevel <= 150) {
+        currentLevel = targetLevel;
+        playTone(523.25, 0.3, 'sine'); // Seviye atlama kutlama sesi
+        updateHUD();
+    }
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Meyveleri Ekrana Çiz
+    fruits.forEach(f => {
+        if (!f.sliced) {
+            ctx.fillStyle = f.color;
+            ctx.beginPath();
+            ctx.arc(f.x, f.y, f.type === "bomb" ? 24 : 20, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // Bombaya ekstra detay (Fitil)
+            if (f.type === "bomb") {
+                ctx.fillStyle = "#eab308";
+                ctx.fillRect(f.x - 2, f.y - 32, 4, 10);
+            }
+        } else if (f.type === "fruit") {
+            // Kesilmiş meyve parçaları
+            ctx.fillStyle = f.color;
+            ctx.beginPath(); ctx.arc(f.part1X - 10, f.part1Y, 16, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(f.part2X + 10, f.part2Y, 16, 0, Math.PI * 2); ctx.fill();
+        }
+    });
+
+    // Parlayan Kılıç İzini Çiz (Joy-Con Savurma Efekti)
+    if (swordSlash) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(56, 189, 248, " + (swordSlash.timer / 10) + ")";
+        ctx.lineWidth = 8;
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = "#38bdf8";
+        ctx.beginPath();
+        ctx.moveTo(swordSlash.startX, swordSlash.startY);
+        ctx.lineTo(swordSlash.endX, swordSlash.endY);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    // Kesilme Efekti Partikülleri
+    particles.forEach(p => {
+        ctx.save(); ctx.globalAlpha = p.alpha; ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, p.size, p.size); ctx.restore();
+    });
+
+    // Seçili Olan Kılıç Yönü Göstergesi (Ekranın alt ortasında minik bir kılavuz)
+    ctx.fillStyle = "rgba(255,255,255,0.1)";
+    ctx.font = "12px monospace";
+    ctx.fillText("KILIÇ YÖNÜ: " + currentDirection, 340, 385);
+
+    update();
+    requestAnimationFrame(draw);
+}
+
+draw();
+</script>
+</body>
+</html>
